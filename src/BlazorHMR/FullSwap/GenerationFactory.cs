@@ -12,7 +12,7 @@ namespace BlazorHMR.FullSwap;
 /// registered again.
 /// </para>
 /// </summary>
-internal sealed class GenerationFactory(AppEntryPoint entryPoint, HostTier host)
+internal sealed class GenerationFactory(AppEntryPoint entryPoint, HostTier host, ServiceProviderOptions options)
 {
 	private IReadOnlyList<ServiceDescriptor>? _indexedDescriptors;
 	private int[]? _registrationIndices;
@@ -27,7 +27,7 @@ internal sealed class GenerationFactory(AppEntryPoint entryPoint, HostTier host)
 		ForwardHostServices(services);
 		InvokeConfigureServices(assembly, services);
 
-		return new AppGeneration(number, assembly, assemblies, services.BuildServiceProvider());
+		return new AppGeneration(number, assembly, assemblies, services.BuildServiceProvider(options));
 	}
 
 	private void ForwardHostServices(IServiceCollection services)

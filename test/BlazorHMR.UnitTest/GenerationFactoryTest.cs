@@ -11,7 +11,7 @@ public class GenerationFactoryTest
 	[TestMethod]
 	public async Task ForwardsHostServicesAsTheSameInstancesInRegistrationOrder()
 	{
-		await using var host = new HostTier();
+		await using var host = new HostTier(new ServiceProviderOptions());
 		var hostServices = new ServiceCollection();
 		hostServices.AddSingleton<IGreeter>(_ => new Greeter("first"));
 		hostServices.AddSingleton<IGreeter>(_ => new Greeter("second"));
@@ -20,7 +20,8 @@ public class GenerationFactoryTest
 
 		var factory = new GenerationFactory(
 			new AppEntryPoint(typeof(TestStartup).FullName!, nameof(TestStartup.ConfigureServices)),
-			host
+			host,
+			new ServiceProviderOptions()
 		);
 		var assembly = typeof(TestStartup).Assembly;
 
@@ -42,6 +43,38 @@ public class GenerationFactoryTest
 		}
 
 		Assert.AreSame(host.Services.GetRequiredService<Counter>(), generation.Services.GetRequiredService<Counter>());
+	}
+
+	[TestMethod]
+	public async Task ValidatesScopesWhenTheHostAsksForIt()
+	{
+		var options = new ServiceProviderOptions { ValidateScopes = true };
+		await using var host = new HostTier(options);
+		host.InitializeWithHostServices(new ServiceCollection());
+
+		var factory = new GenerationFactory(
+			new AppEntryPoint(typeof(ScopedStartup).FullName!, nameof(ScopedStartup.ConfigureServices)),
+			host,
+			options
+		);
+		var assembly = typeof(ScopedStartup).Assembly;
+		await using var generation = factory.Build(
+			0,
+			assembly,
+			new Dictionary<string, Assembly> { [assembly.GetName().Name!] = assembly }
+		);
+
+		// A singleton that captures a scoped service: the default WebAssembly container rejects this in Development.
+		Assert.ThrowsExactly<InvalidOperationException>(() => generation.Services.GetRequiredService<Counter>());
+	}
+}
+
+public static class ScopedStartup
+{
+	public static void ConfigureServices(IServiceCollection services)
+	{
+		services.AddScoped<Greeter>(_ => new Greeter("scoped"));
+		services.AddSingleton(sp => { _ = sp.GetRequiredService<Greeter>(); return new Counter(); });
 	}
 }
 

@@ -39,9 +39,9 @@ internal sealed class BuildRunner(
 	/// <summary>
 	/// Scoped CSS is generated at build time (the <c>b-...</c> attributes and the bundled stylesheet), so an in-memory compile
 	/// can't apply it. Build the app, then start over from the new output. The build's own output events are ignored: this
-	/// method handles that output itself.
+	/// method handles that output itself. Returns false when the build failed (the batch then has to be kept for the next try).
 	/// </summary>
-	public async Task RebuildForScopedCssAsync(Func<Task> reloadProjects, CancellationToken token)
+	public async Task<bool> RebuildForScopedCssAsync(Func<Task> reloadProjects, CancellationToken token)
 	{
 		Log.Info("Scoped CSS changed, building the app...");
 		hub.Broadcast(new CompilingMessage());
@@ -79,7 +79,7 @@ internal sealed class BuildRunner(
 					await devServer.StartAsync(token).ConfigureAwait(false);
 				}
 
-				return;
+				return false;
 			}
 		}
 		finally
@@ -88,5 +88,6 @@ internal sealed class BuildRunner(
 		}
 
 		await RestartFromBuildAsync(reloadProjects, token).ConfigureAwait(false);
+		return true;
 	}
 }

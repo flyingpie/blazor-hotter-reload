@@ -35,6 +35,12 @@ internal sealed class CompileWorker : IDisposable
 	private HotSolution? _solution;
 	private string? _capabilities;
 
+	/// <summary>
+	/// A full swap was needed but didn't get through (e.g. a service registration that doesn't compile yet). The next change
+	/// has to be a full swap too, even if it could be applied in place on its own: only a full swap rebuilds the DI container.
+	/// </summary>
+	private bool _fullSwapPending;
+
 	public CompileWorker(ProjectLocation location, HotReloadHub hub, DevServerProcess? devServer)
 	{
 		_location = location;
@@ -66,10 +72,15 @@ internal sealed class CompileWorker : IDisposable
 					_inPlace.SetCapabilities(capabilities);
 				}
 
-				// Scoped CSS needs a real build, which also compiles any source changes in this batch.
+				// Scoped CSS needs a real build, which also compiles any source changes in this batch. When it fails, everything in
+				// the batch is kept, so the next change (the fix) builds again.
 				if (change.ScopedCss)
 				{
-					await _builds.RebuildForScopedCssAsync(LoadProjectsAsync, token).ConfigureAwait(false);
+					if (!await _builds.RebuildForScopedCssAsync(LoadProjectsAsync, token).ConfigureAwait(false))
+					{
+						_changes.Restore(change);
+					}
+
 					continue;
 				}
 
@@ -96,9 +107,15 @@ internal sealed class CompileWorker : IDisposable
 					_hub.Broadcast(new ReloadMessage());
 				}
 			}
+			catch (OperationCanceledException) when (token.IsCancellationRequested)
+			{
+				throw;
+			}
 			catch (Exception ex)
 			{
-				Log.Error($"Hot reload failed: {ex}");
+				// Keep the batch: dropping it would silently lose the edits (or the build) in it. The next change retries it.
+				_changes.Restore(change);
+				Log.Error($"Hot reload failed, will retry with the next change: {ex}");
 			}
 		}
 	}
@@ -133,22 +150,39 @@ internal sealed class CompileWorker : IDisposable
 		var projects = await ProjectGraph.LoadAsync(_location).ConfigureAwait(false);
 		Log.Info($"Projects: {string.Join(", ", projects.Select(p => p.Name))} ({stopwatch.ElapsedMilliseconds} ms)");
 
-		// Baseline copies of generations are only valid for the build output they were created from.
-		if (Directory.Exists(_baselineDirectory))
-		{
-			Directory.Delete(_baselineDirectory, recursive: true);
-		}
-
 		var solution = HotSolution.Create(projects, _location.IntermediateAssembly);
 		await solution.WarmUpAsync().ConfigureAwait(false);
 
 		// The client runs the build output, which is the baseline for the in-place patches.
 		await _inPlace.ResetAsync(solution, Capabilities).ConfigureAwait(false);
 
+		// Baseline copies of generations are only valid for the build output they were created from. Only deleted once the new
+		// solution is in place: if loading fails, the old one (which points at these files) stays in use.
+		DeleteBaselines();
+
 		lock (_lock)
 		{
 			_projects = [.. projects.Select(p => new ProjectState(p))];
 			_solution = solution;
+		}
+
+		// The client starts over from the build output, which has every change in it.
+		_fullSwapPending = false;
+	}
+
+	private void DeleteBaselines()
+	{
+		try
+		{
+			if (Directory.Exists(_baselineDirectory))
+			{
+				Directory.Delete(_baselineDirectory, recursive: true);
+			}
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			// Not fatal: generations are written to numbered directories, which are overwritten when the numbers come around again.
+			Log.Warning($"Could not delete the old baselines: {ex.Message}");
 		}
 	}
 
@@ -170,7 +204,7 @@ internal sealed class CompileWorker : IDisposable
 			project.ChangedSinceBuild = true;
 		}
 
-		if (PatchPlanner.ShouldTryInPlace(fullSwap, _inPlace.HasCapabilities, changedFiles))
+		if (PatchPlanner.ShouldTryInPlace(fullSwap || _fullSwapPending, _inPlace.HasCapabilities, changedFiles))
 		{
 			_hub.Broadcast(new CompilingMessage());
 			var result = await _inPlace.CompileAsync(_solution.Solution, _solution.ProjectIds).ConfigureAwait(false);
@@ -214,7 +248,9 @@ internal sealed class CompileWorker : IDisposable
 			}
 		}
 
-		await _fullSwap
+		// Pending until it gets through: compile errors (or an exception) keep it pending for the next change.
+		_fullSwapPending = true;
+		_fullSwapPending = !await _fullSwap
 			.CompileAndPublishAsync(_solution, _projects, changed, _inPlace.IsAvailable, () => _inPlace.StartAsync(_solution.Solution))
 			.ConfigureAwait(false);
 	}

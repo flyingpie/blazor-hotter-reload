@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-set -eo pipefail
+set -euo pipefail
 
 OUTPUT=artifacts/package
 PRERELEASE=${PRERELEASE:-TRUE}
@@ -8,7 +8,9 @@ PRERELEASE=${PRERELEASE^^}
 CONF=${CONF:-release}
 VERSIONSUFFIX=""
 if [[ "$PRERELEASE" != "FALSE" ]]; then
-	VERSIONSUFFIX="pre-$(git rev-parse --short=8 HEAD)"
+	# Dot-separated, so NuGet (SemVer 2) compares the run number numerically: a later run is always the newer prerelease.
+	# The commit hash is only there to trace a package back; the "g" keeps an all-digit hash from being read as a number.
+	VERSIONSUFFIX="pre.${GITHUB_RUN_NUMBER:-0}.g$(git rev-parse --short=8 HEAD)"
 fi
 
 echo "#######################################"
@@ -21,44 +23,20 @@ echo "#######################################"
 rm -rf "$OUTPUT"
 mkdir -p "$OUTPUT"
 
-# dotnet test "./src/DeclarativeCommandLine.UnitTest" --configuration $CONF
+dotnet test ./BlazorHMR.slnx --configuration "$CONF"
 
-# dotnet pack "./src/DeclarativeCommandLine" \
-# 	--configuration $CONF \
-# 	--output "$OUTPUT" \
-# 	/p:VersionSuffix="$VERSIONSUFFIX"
-#
-# dotnet pack "./src/DeclarativeCommandLine.Generator" \
-# 	--configuration $CONF \
-# 	--output "$OUTPUT" \
-# 	/p:VersionSuffix="$VERSIONSUFFIX"
+PROJECTS=(
+	./src/BlazorHMR.Protocol/BlazorHMR.Protocol.csproj
+	./src/BlazorHMR/BlazorHMR.csproj
+	./src/BlazorHMR.Photino/BlazorHMR.Photino.csproj
+	./src/BlazorHMR.PhotinoX/BlazorHMR.PhotinoX.csproj
+	./src/BlazorHMR.WebAssembly/BlazorHMR.WebAssembly.csproj
+	./src/BlazorHMR.Server/BlazorHMR.Server.csproj
+)
 
-dotnet pack ./src/BlazorHMR.Protocol/BlazorHMR.Protocol.csproj \
-	--configuration $CONF \
-	--output "$OUTPUT" \
-	/p:VersionSuffix="$VERSIONSUFFIX"
-
-dotnet pack ./src/BlazorHMR/BlazorHMR.csproj \
-	--configuration $CONF \
-	--output "$OUTPUT" \
-	/p:VersionSuffix="$VERSIONSUFFIX"
-
-dotnet pack ./src/BlazorHMR.Photino/BlazorHMR.Photino.csproj \
-	--configuration $CONF \
-	--output "$OUTPUT" \
-	/p:VersionSuffix="$VERSIONSUFFIX"
-
-dotnet pack ./src/BlazorHMR.PhotinoX/BlazorHMR.PhotinoX.csproj \
-	--configuration $CONF \
-	--output "$OUTPUT" \
-	/p:VersionSuffix="$VERSIONSUFFIX"
-
-dotnet pack ./src/BlazorHMR.WebAssembly/BlazorHMR.WebAssembly.csproj \
-	--configuration $CONF \
-	--output "$OUTPUT" \
-	/p:VersionSuffix="$VERSIONSUFFIX"
-
-dotnet pack ./src/BlazorHMR.Server/BlazorHMR.Server.csproj \
-	--configuration $CONF \
-	--output "$OUTPUT" \
-	/p:VersionSuffix="$VERSIONSUFFIX"
+for project in "${PROJECTS[@]}"; do
+	dotnet pack "$project" \
+		--configuration "$CONF" \
+		--output "$OUTPUT" \
+		/p:VersionSuffix="$VERSIONSUFFIX"
+done

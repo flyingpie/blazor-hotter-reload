@@ -8,7 +8,7 @@ namespace BlazorHMR;
 /// Browser hosts build one scope; desktop hosts get a new one when the page (re)attaches, so the app can start over without
 /// restarting the process.
 /// </summary>
-internal sealed class HostTier : IAsyncDisposable
+internal sealed class HostTier(ServiceProviderOptions options) : IAsyncDisposable
 {
 	private IReadOnlyList<ServiceDescriptor> _descriptors = [];
 	private IServiceProvider? _hostRoot;
@@ -33,7 +33,7 @@ internal sealed class HostTier : IAsyncDisposable
 	public void InitializeWithHostServices(IServiceCollection hostServices)
 	{
 		_descriptors = [.. hostServices];
-		_hostProvider = hostServices.BuildServiceProvider();
+		_hostProvider = hostServices.BuildServiceProvider(options);
 		_hostRoot = _hostProvider;
 		_hostScope = _hostProvider.CreateAsyncScope();
 	}

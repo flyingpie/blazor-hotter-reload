@@ -4,6 +4,7 @@ using BlazorHMR.FullSwap;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace BlazorHMR.WebAssembly;
 
@@ -20,6 +21,11 @@ public static class HotReloadExtensions
 	/// <para>
 	/// A page reload starts the .NET runtime over, so it always runs the latest build output; the server then sends the latest
 	/// generation and patches on top of it.
+	/// </para>
+	/// <para>
+	/// Outside the Development environment, hot reload is off: <paramref name="configureServices"/> registers the services
+	/// directly on the builder, as if <c>UseHotReload</c> wasn't called. The app then has to call
+	/// <paramref name="initializeServices"/> itself, as it does for builds without this package.
 	/// </para>
 	/// </summary>
 	/// <param name="builder">The WebAssembly host builder.</param>
@@ -65,17 +71,31 @@ public static class HotReloadExtensions
 			);
 		}
 
+		// A published (or accidentally shipped) app must not connect to a hot reload server on every visitor's machine.
+		if (!builder.HostEnvironment.IsDevelopment())
+		{
+			configureServices(builder.Services);
+			return builder;
+		}
+
 		var appAssembly = method.DeclaringType.Assembly;
 
 		// Swap out the app's root component(s) for a HotReloadRoot, which renders the root component of the current app generation.
-		// Only roots from the app assembly are replaced: framework roots (e.g. HeadOutlet) aren't hot reloaded.
 		var roots = 0;
 		for (var i = 0; i < builder.RootComponents.Count; i++)
 		{
 			var mapping = builder.RootComponents[i];
-			if (mapping.ComponentType.Assembly != appAssembly)
+			if (!IsHotReloadable(mapping.ComponentType))
 			{
 				continue;
+			}
+
+			// HotReloadRoot renders the root component without parameters, so root parameters would be lost silently.
+			if (mapping.Parameters.ToDictionary().Count > 0)
+			{
+				throw new InvalidOperationException(
+					$"Root component '{mapping.ComponentType}' has parameters, which hot reload can't pass on. Pass them through a service or a cascading value instead."
+				);
 			}
 
 			builder.RootComponents[i] = new RootComponentMapping(
@@ -88,13 +108,17 @@ public static class HotReloadExtensions
 		if (roots == 0)
 		{
 			throw new InvalidOperationException(
-				$"No root components from assembly '{appAssembly.GetName().Name}' were found, call UseHotReload() after adding the root components."
+				"No hot-reloadable root components were found: call UseHotReload() after adding the root components (builder.RootComponents.Add<App>(\"#app\")). "
+					+ "A Blazor Web App's client project has no root components of its own; hot reload supports standalone WebAssembly apps."
 			);
 		}
 
+		// The default WebAssembly container validates scopes in Development; the containers hot reload builds instead do the same,
+		// so a scoped service that is resolved from a singleton fails here too, not only in a build without hot reload.
 		var runtime = new HotReloadRuntime(
 			new AppEntryPoint(method.DeclaringType.FullName!, method.Name, initializeServices?.Method.Name),
-			appAssembly
+			appAssembly,
+			new ServiceProviderOptions { ValidateScopes = true }
 		);
 
 		// Available from both the host tier and every app generation (instances are forwarded as-is).
@@ -108,4 +132,12 @@ public static class HotReloadExtensions
 
 		return builder;
 	}
+
+	/// <summary>
+	/// Every root except the framework's own (e.g. <c>HeadOutlet</c>). The app's root doesn't have to live in the app assembly:
+	/// a shared Razor class library is common, and <see cref="HotReloadRuntime.GetRootType"/> finds it there too.
+	/// </summary>
+	private static bool IsHotReloadable(Type componentType) =>
+		componentType.Assembly.GetName().Name is not { } name
+		|| !name.StartsWith("Microsoft.AspNetCore.", StringComparison.Ordinal);
 }

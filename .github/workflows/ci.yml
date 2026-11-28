@@ -3,7 +3,9 @@ name: ci
 on:
   push:
     branches:
-      - "*"
+      # "**" also matches branch names with a slash (e.g. "review/16-wasm"), "*" doesn't.
+      - "**"
+  pull_request:
   workflow_dispatch:
     inputs:
       PreRelease:
@@ -15,6 +17,7 @@ jobs:
     name: ubuntu-24_04
     runs-on: ubuntu-24.04
     permissions:
+      contents: read
       id-token: write
     steps:
       # Clone
@@ -40,13 +43,17 @@ jobs:
           name: package
           path: artifacts/package
 
+      # Only master is published to nuget.org; other branches and pull requests are built and tested only.
+
       # NuGet login
       - name: NuGet Login
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         uses: NuGet/login@v1
         id: login
         with:
           user: Flyingpie
 
-      # Push the package
+      # Push the package. --skip-duplicate makes re-running a job succeed instead of failing with a 409.
       - name: NuGet push
-        run: dotnet nuget push artifacts/package/*.nupkg --api-key ${{steps.login.outputs.NUGET_API_KEY}} --source https://api.nuget.org/v3/index.json
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        run: dotnet nuget push artifacts/package/*.nupkg --api-key ${{steps.login.outputs.NUGET_API_KEY}} --source https://api.nuget.org/v3/index.json --skip-duplicate

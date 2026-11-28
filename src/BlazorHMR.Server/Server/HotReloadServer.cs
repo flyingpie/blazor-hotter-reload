@@ -21,6 +21,7 @@ internal static class HotReloadServer
 	public static async Task RunAsync(ProjectLocation location, int port, DevServerProcess? devServer)
 	{
 		var hub = new HotReloadHub();
+		var origins = new OriginPolicy(devServer?.Url);
 		using var worker = new CompileWorker(location, hub, devServer);
 
 		var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
@@ -30,10 +31,25 @@ internal static class HotReloadServer
 
 		await using var app = builder.Build();
 
-		// A WebAssembly app downloads generations from its own origin (the dev server), so it needs CORS; the WebSocket doesn't.
-		// Only listening on localhost, and only serving the app's own assembly, so any origin is fine.
-		app.UseCors(policy => policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader());
+		// A WebAssembly app runs on the dev server's origin and downloads generations from this server, so it needs CORS. Only
+		// the app's own pages are allowed (see OriginPolicy): any other website could otherwise read the app's assemblies.
+		app.UseCors(policy => policy.SetIsOriginAllowed(origins.IsAllowed).WithMethods("GET"));
 		app.UseWebSockets();
+
+		// CORS only hides responses from other pages; it doesn't stop the request. WebSockets aren't covered by CORS at all.
+		app.Use(
+			async (context, next) =>
+			{
+				if (!origins.IsAllowed(context.Request.Headers.Origin))
+				{
+					Log.Warning($"Refused a request from origin '{context.Request.Headers.Origin}'");
+					context.Response.StatusCode = StatusCodes.Status403Forbidden;
+					return;
+				}
+
+				await next(context).ConfigureAwait(false);
+			}
+		);
 
 		// The client's WebSocket. Keeping the HTTP host tiny means the server starts fast and has no app dependencies.
 		app.Map(
