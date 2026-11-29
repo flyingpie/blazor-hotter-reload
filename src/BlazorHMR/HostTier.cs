@@ -8,7 +8,7 @@ namespace BlazorHMR;
 /// Browser hosts build one scope; desktop hosts get a new one when the page (re)attaches, so the app can start over without
 /// restarting the process.
 /// </summary>
-internal sealed class HostTier : IAsyncDisposable
+internal sealed class HostTier(ServiceProviderOptions options) : IAsyncDisposable
 {
 	private IReadOnlyList<ServiceDescriptor> _descriptors = [];
 	private IServiceProvider? _hostRoot;
@@ -27,12 +27,13 @@ internal sealed class HostTier : IAsyncDisposable
 		(_hostScope ?? throw new InvalidOperationException("Hot reload has not been initialized yet.")).ServiceProvider;
 
 	/// <summary>
-	/// Called by the container factory of a host that builds the host provider itself (PhotinoX): the host owns the page scope.
+	/// Called by the container factory of a host that builds the host provider from its service collection (WebAssembly,
+	/// PhotinoX): the host tier owns the page scope.
 	/// </summary>
-	public void InitializeDesktop(IServiceCollection hostServices)
+	public void InitializeWithHostServices(IServiceCollection hostServices)
 	{
 		_descriptors = [.. hostServices];
-		_hostProvider = hostServices.BuildServiceProvider();
+		_hostProvider = hostServices.BuildServiceProvider(options);
 		_hostRoot = _hostProvider;
 		_hostScope = _hostProvider.CreateAsyncScope();
 	}

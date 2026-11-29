@@ -28,6 +28,11 @@ public static class HotReloadExtensions
 	/// Unlike the WebAssembly host, a page reload doesn't restart the process: the generation is rebuilt on top of the new page's
 	/// service scope, and the loaded assemblies (including in-place updates) are kept.
 	/// </para>
+	/// <para>
+	/// In optimized (Release) builds, or with <c>BLAZOR_HMR=false</c>, hot reload is off: <paramref name="configureServices"/>
+	/// registers the services directly on the builder, as if <c>UseHotReload</c> wasn't called. So the call can stay in Release code;
+	/// the app then has to call <paramref name="initializeServices"/> itself.
+	/// </para>
 	/// </summary>
 	/// <param name="builder">The Photino Blazor app builder.</param>
 	/// <param name="configuration">The app configuration, passed to <paramref name="configureServices"/> and used for the hot reload options.</param>
@@ -41,7 +46,11 @@ public static class HotReloadExtensions
 	/// have been built, e.g. <c>Log.Setup(...)</c>. Hot reloaded libraries start out with fresh static state, so this is called for every new
 	/// generation, and whenever the page (re)attaches. The app itself only needs to call it for non-hot-reload builds.
 	/// </param>
-	public static PhotinoBlazorAppBuilder UseHotReload(this PhotinoBlazorAppBuilder builder, Action<IServiceCollection> configureServices)
+	public static PhotinoBlazorAppBuilder UseHotReload(
+		this PhotinoBlazorAppBuilder builder,
+		Action<IServiceCollection> configureServices,
+		Action<IServiceProvider>? initializeServices = null
+	)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
 		ArgumentNullException.ThrowIfNull(configureServices);
@@ -73,7 +82,26 @@ public static class HotReloadExtensions
 			);
 		}
 
+		if (
+			initializeServices is not null
+			&& (!initializeServices.Method.IsStatic || initializeServices.Method.DeclaringType != method.DeclaringType)
+		)
+		{
+			throw new ArgumentException(
+				$"The initialization needs to be a static method on '{method.DeclaringType}', so it can be found in new versions of the app assembly.",
+				nameof(initializeServices)
+			);
+		}
+
 		var appAssembly = method.DeclaringType.Assembly;
+
+		// Release builds (or BLAZOR_HMR=false): register the services directly, as if UseHotReload wasn't called. The app calls
+		// initializeServices itself in that case, as it does for builds without hot reload.
+		if (!HotReloadActivation.IsEnabled(appAssembly))
+		{
+			configureServices(builder.Services);
+			return builder;
+		}
 
 		// Swap out the root component(s) for a HotReloadRoot, which renders the root component of the current app generation.
 		// Photino's root component list has no parameters, so the root type name is baked into a generic wrapper instead.
@@ -83,7 +111,10 @@ public static class HotReloadExtensions
 			throw new InvalidOperationException("No root components were found, call UseHotReload() after adding the root components.");
 		}
 
-		var runtime = new HotReloadRuntime(new AppEntryPoint(method.DeclaringType.FullName!, method.Name), appAssembly);
+		var runtime = new HotReloadRuntime(
+			new AppEntryPoint(method.DeclaringType.FullName!, method.Name, initializeServices?.Method.Name),
+			appAssembly
+		);
 
 		// Available from both the host tier and every app generation (instances are forwarded as-is).
 		builder.Services.AddSingleton(runtime);

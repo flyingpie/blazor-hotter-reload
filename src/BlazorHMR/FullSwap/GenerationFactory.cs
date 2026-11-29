@@ -12,7 +12,7 @@ namespace BlazorHMR.FullSwap;
 /// registered again.
 /// </para>
 /// </summary>
-internal sealed class GenerationFactory(AppEntryPoint entryPoint, HostTier host)
+internal sealed class GenerationFactory(AppEntryPoint entryPoint, HostTier host, ServiceProviderOptions options)
 {
 	private IReadOnlyList<ServiceDescriptor>? _indexedDescriptors;
 	private int[]? _registrationIndices;
@@ -27,7 +27,7 @@ internal sealed class GenerationFactory(AppEntryPoint entryPoint, HostTier host)
 		ForwardHostServices(services);
 		InvokeConfigureServices(assembly, services);
 
-		return new AppGeneration(number, assembly, assemblies, services.BuildServiceProvider());
+		return new AppGeneration(number, assembly, assemblies, services.BuildServiceProvider(options));
 	}
 
 	private void ForwardHostServices(IServiceCollection services)
@@ -139,6 +139,33 @@ internal sealed class GenerationFactory(AppEntryPoint entryPoint, HostTier host)
 			);
 
 		Invoke(method, [services]);
+	}
+
+	/// <summary>
+	/// Static state in a new generation's assemblies starts out fresh (e.g. <c>MyApp.Utils.Log</c>), so give the app a chance to
+	/// set it up, with the generation's services. Called for every generation that becomes current, after state was carried over
+	/// (so what the app sets up here wins over carried-over statics).
+	/// </summary>
+	public void Initialize(AppGeneration generation)
+	{
+		if (entryPoint.InitializeMethodName is null)
+		{
+			return;
+		}
+
+		var method =
+			generation
+				.Assembly.GetType(entryPoint.StartupTypeName, throwOnError: false)
+				?.GetMethod(
+					entryPoint.InitializeMethodName,
+					BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+					[typeof(IServiceProvider)]
+				)
+			?? throw new InvalidOperationException(
+				$"Method '{entryPoint.StartupTypeName}.{entryPoint.InitializeMethodName}' (with the original signature) was not found in the app assembly."
+			);
+
+		Invoke(method, [generation.Services]);
 	}
 
 	/// <summary>

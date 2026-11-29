@@ -24,16 +24,30 @@ public sealed class HotReloadRuntime : IAsyncDisposable
 {
 	private readonly Assembly _initialAssembly;
 	private readonly SwappableServiceProvider _rootProvider;
-	private readonly HostTier _host = new();
+	private readonly HostTier _host;
 	private readonly GenerationFactory _generations;
 
 	private AppGeneration? _current;
 	private HotReloadClient? _client;
 
-	public HotReloadRuntime(AppEntryPoint entryPoint, Assembly initialAssembly)
+	/// <summary>
+	/// Set by <see cref="InitializeWithHostServices"/>: the current generation is built on the initial host scope, and no page has
+	/// used it yet. The first <see cref="CreateHostScope"/> takes it over instead of building generation 0 a second time.
+	/// </summary>
+	private bool _initialScopeUnused;
+
+	/// <param name="entryPoint">Where the app registers (and initializes) its services.</param>
+	/// <param name="initialAssembly">The app assembly the process started with.</param>
+	/// <param name="serviceProviderOptions">
+	/// Options for the containers that hot reload builds (the host tier and every generation), e.g. scope validation, which the
+	/// host would otherwise have applied to its own container.
+	/// </param>
+	public HotReloadRuntime(AppEntryPoint entryPoint, Assembly initialAssembly, ServiceProviderOptions? serviceProviderOptions = null)
 	{
+		var options = serviceProviderOptions ?? new ServiceProviderOptions();
 		_initialAssembly = initialAssembly;
-		_generations = new GenerationFactory(entryPoint, _host);
+		_host = new HostTier(options);
+		_generations = new GenerationFactory(entryPoint, _host, options);
 		_rootProvider = new SwappableServiceProvider(this, isRoot: true);
 		FullSwap = new FullSwapApplier(this);
 		InPlace = new InPlacePatchApplier(this);
@@ -110,14 +124,18 @@ public sealed class HotReloadRuntime : IAsyncDisposable
 	}
 
 	/// <summary>
-	/// Called by the container factory of a desktop host that builds the host provider itself (PhotinoX): the host owns the page
-	/// scope. Generation 0 is built right away, because the host resolves services from the root provider before the first page
-	/// attaches; <see cref="CreateHostScope"/> rebuilds it on a real host scope when the page attaches.
+	/// Called by the container factory of a host that builds the host provider from its service collection (WebAssembly,
+	/// PhotinoX): the host tier owns the page scope. Generation 0 is built right away, on the host tier's initial scope, because
+	/// the host may resolve services from the root provider before it creates the page scope. The first page scope
+	/// (<see cref="CreateHostScope"/>) takes that generation over; later ones (PhotinoX page reloads) rebuild it on a new scope.
 	/// </summary>
-	public IServiceProvider InitializeDesktop(IServiceCollection hostServices)
+	public IServiceProvider InitializeWithHostServices(IServiceCollection hostServices)
 	{
-		_host.InitializeDesktop(hostServices);
-		_current = BuildInitialGeneration();
+		_host.InitializeWithHostServices(hostServices);
+		var initial = BuildInitialGeneration();
+		_generations.Initialize(initial);
+		_current = initial;
+		_initialScopeUnused = true;
 
 		return _rootProvider;
 	}
@@ -131,12 +149,21 @@ public sealed class HotReloadRuntime : IAsyncDisposable
 		_host.InitializeHost(hostRoot, hostDescriptors);
 
 	/// <summary>
-	/// Desktop page attach/reload: the WebView creates a new scope, so give it a scope of the real host provider, and rebuild the
+	/// Page attach (WebAssembly: once, when the host is built; desktop: on every attach/reload): the host creates a new scope, so
+	/// give it a scope of the real host provider, and rebuild the
 	/// current generation on top of it. The assemblies are kept: patches that were applied in place stay applied, and the client keeps
 	/// its sequence counters (so it won't try to apply them again).
 	/// </summary>
 	public SwappableServiceProvider CreateHostScope()
 	{
+		// The first page of a host that built generation 0 up front: that generation hasn't been used by a page yet, so building
+		// it again would only run the app's registrations and initialization twice.
+		if (_initialScopeUnused)
+		{
+			_initialScopeUnused = false;
+			return new SwappableServiceProvider(this, isRoot: false);
+		}
+
 		var previous = _current;
 		var previousScope = _host.ReplaceScope();
 
@@ -149,9 +176,13 @@ public sealed class HotReloadRuntime : IAsyncDisposable
 		try
 		{
 			// The assemblies stay as they are, and the page's component tree starts over, so the generation count starts over too.
-			_current = previous is null
+			var next = previous is null
 				? BuildInitialGeneration()
 				: _generations.Build(0, previous.Assembly, previous.Assemblies);
+
+			// The new page gets new services, so static state that points at them has to be set up again.
+			_generations.Initialize(next);
+			_current = next;
 		}
 		catch
 		{

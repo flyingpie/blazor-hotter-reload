@@ -1,19 +1,50 @@
 <Project>
 	<!--
+		The static web assets of this package (hotreload.js). The SDK generates this file in build/, and would normally import it
+		through a generated BlazorHMR.targets; that is turned off (see BlazorHMR.csproj), as this file takes its place. The path
+		goes through build/, so it also works when this file is imported from buildTransitive/.
+	-->
+	<Import
+		Project="$(MSBuildThisFileDirectory)../build/Microsoft.AspNetCore.StaticWebAssets.targets"
+		Condition="Exists('$(MSBuildThisFileDirectory)../build/Microsoft.AspNetCore.StaticWebAssets.targets')"
+	/>
+
+	<!--
 		Tell the compiler task to put command line args in the "CscCommandLineArgs" property, so we can capture them.
 		We can then use these to re-run the compiler with the exact same command and args.
-		Can be disabled by setting the "BlazorHMR"-property to "false".
+
+		Hot reload needs a non-optimized (Debug) build, so this is off for optimized builds. It can also be disabled by setting the
+		"BlazorHMR"-property to "false" (MSBuild compares case-insensitively).
+
+		Set in a target rather than at evaluation time: Optimize may not be known yet when this file is imported, but it is by the
+		time the compiler runs (CoreCompile reads ProvideCommandLineArgs when it executes).
 	-->
-	<PropertyGroup Condition="'$(BlazorHMR).ToUpper()' != 'FALSE'">
-		<ProvideCommandLineArgs>true</ProvideCommandLineArgs>
-	</PropertyGroup>
+	<Target Name="BlazorHMRConfigure" BeforeTargets="CoreCompile">
+		<PropertyGroup Condition="'$(BlazorHMR)' != 'false' And '$(Optimize)' != 'true'">
+			<ProvideCommandLineArgs>true</ProvideCommandLineArgs>
+		</PropertyGroup>
+
+		<!--
+			Only a message, not a warning: desktop apps may reference the package in every configuration on purpose (their hosts
+			have no environment check), and a warning would break Release builds with TreatWarningsAsErrors.
+		-->
+		<Message
+			Condition="'$(BlazorHMR)' != 'false' And '$(Optimize)' == 'true'"
+			Importance="normal"
+			Text="BlazorHMR: optimized ($(Configuration)) build, hot reload compiler arguments are not captured."
+		/>
+	</Target>
 
 	<!--
 		Write compiler commands and -paths to temp files, so we can re-run the compiler on source file changes.
 		Note that the "CscCommandLineArgs"-property may be empty, if HMR is disabled, or when compilation is skipped due to no relevant changes.
 		In those cases, we don't write anything, as to not overwrite the target files with an empty string.
 	-->
-	<Target Name="BlazorHMRWriteCompilerArgs" AfterTargets="CoreCompile" Condition="@(CscCommandLineArgs) != ''">
+	<Target
+		Name="BlazorHMRWriteCompilerArgs"
+		AfterTargets="CoreCompile"
+		Condition="'$(BlazorHMR)' != 'false' And '$(Optimize)' != 'true' And '@(CscCommandLineArgs)' != ''"
+	>
 		<!-- Compiler (csc) command line args, determine most of the compiler configuration. -->
 		<WriteLinesToFile
 			File="$(IntermediateOutputPath)blazor-hmr.rsp"

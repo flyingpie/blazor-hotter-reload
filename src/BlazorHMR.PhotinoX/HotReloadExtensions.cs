@@ -22,6 +22,11 @@ public static class HotReloadExtensions
 	/// Unlike the WebAssembly host, a page reload doesn't restart the process: the generation is rebuilt on top of the new page's
 	/// service scope, and the loaded assemblies (including in-place updates) are kept.
 	/// </para>
+	/// <para>
+	/// In optimized (Release) builds, or with <c>BLAZOR_HMR=false</c>, hot reload is off: <paramref name="configureServices"/>
+	/// registers the services directly on the builder, as if <c>UseHotReload</c> wasn't called. So the call can stay in Release code;
+	/// the app then has to call <paramref name="initializeServices"/> itself.
+	/// </para>
 	/// </summary>
 	/// <param name="builder">The PhotinoX Blazor app builder.</param>
 	/// <param name="configuration">The app configuration, passed to <paramref name="configureServices"/> and used for the hot reload options.</param>
@@ -83,6 +88,14 @@ public static class HotReloadExtensions
 
 		var appAssembly = method.DeclaringType.Assembly;
 
+		// Release builds (or BLAZOR_HMR=false): register the services directly, as if UseHotReload wasn't called. The app calls
+		// initializeServices itself in that case, as it does for builds without hot reload.
+		if (!HotReloadActivation.IsEnabled(appAssembly))
+		{
+			configureServices(builder.Services);
+			return builder;
+		}
+
 		// Swap out the root component(s) for a HotReloadRoot, which renders the root component of the current app generation.
 		// PhotinoX's root components are a collection, so the entries are replaced in place.
 		var roots = ReplaceRootComponents(builder);
@@ -91,7 +104,10 @@ public static class HotReloadExtensions
 			throw new InvalidOperationException("No root components were found, call UseHotReload() after adding the root components.");
 		}
 
-		var runtime = new HotReloadRuntime(new AppEntryPoint(method.DeclaringType.FullName!, method.Name), appAssembly);
+		var runtime = new HotReloadRuntime(
+			new AppEntryPoint(method.DeclaringType.FullName!, method.Name, initializeServices?.Method.Name),
+			appAssembly
+		);
 
 		// Available from both the host tier and every app generation (instances are forwarded as-is).
 		builder.Services.AddSingleton(runtime);

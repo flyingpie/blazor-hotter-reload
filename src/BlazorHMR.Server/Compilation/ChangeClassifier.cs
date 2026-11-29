@@ -168,6 +168,25 @@ internal sealed class ChangeClassifier
 	}
 
 	/// <summary>
+	/// Puts a batch back that could not be handled (a failed build, a file that couldn't be read, ...), merged with whatever
+	/// arrived in the meantime. It is not retried right away, which would spin on a persistent failure: the next change (usually
+	/// the fix) brings it along.
+	/// </summary>
+	public void Restore(ChangeSet change)
+	{
+		lock (_lock)
+		{
+			_assetsChanged |= change.Assets;
+			_buildChanged |= change.Build;
+			_scopedCssChanged |= change.ScopedCss;
+			_fullSwapRequested |= change.FullSwap;
+			_changedCss.UnionWith(change.Css);
+			_changedProjects.UnionWith(change.Projects);
+			_changedFiles.UnionWith(change.Files);
+		}
+	}
+
+	/// <summary>
 	/// Changes under bin/obj, node_modules, or hidden directories are not source changes, and neither are the temporary files
 	/// that editors create while saving.
 	/// </summary>
